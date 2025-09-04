@@ -1,110 +1,108 @@
-import cv2
-from face_detector import FaceDetector
-from filters.filtro_nariz import FiltroNariz
-import glob
+
+import numpy as np
+import cv2 as cv
+import mediapipe as mp
 import os
 
-def main():
-    # Menú para elegir filtro
-    print("Selecciona el filtro a utilizar:")
-    print("1. Nariz")
-    print("2. Mustacho")
-    print("3. Lentes")
-    opcion = input("Opción (1/2/3): ").strip()
+from camera_manager import CameraManager
+from face_detector import FaceDetector
+from filters.MustacheFilter import MustacheFilter
 
-    # Buscar todos los PNGs de mostacho en C:\Temp, excluyendo el de lentes
-    mostacho_pngs = [p for p in glob.glob(r'C:\Temp\*.png') if 'Lentes' not in os.path.basename(p)]
-    if not mostacho_pngs:
-        print('No se encontraron archivos PNG de bigote en C:Temp')
-        return
+# Configuración de parámetros
+static_image_mode = False
+max_num_faces = 1
+refine_landmarks = True
+min_detection_confidence = 0.5
+min_tracking_confidence = 0.5
 
-    # Si el usuario elige lentes, verifica que exista el PNG
-    if opcion == "3":
-        from filters.GlassFilter import GlassFilter
-        lentes_png = r'C:\Temp\Lentes.png'
-        if not os.path.exists(lentes_png):
-            print(f'No se encontró el archivo de lentes en {lentes_png}')
-            return
-        glass_filter = GlassFilter(lentes_png, scale_factor=2.0, y_offset_ratio=0.0)
+# Rutas de los bigotes (solo PNG con canal alfa)
+mustache_images = []
+for f in os.listdir("C:/Temp"):
+    if f.endswith(".png"):
+        img_path = os.path.join("C:/Temp", f)
+        img = cv.imread(img_path, cv.IMREAD_UNCHANGED)
+        if img is not None and img.shape[2] == 4:
+            mustache_images.append(img_path)
 
-    # Inicializa el detector de rostro
-    detector = FaceDetector(
-        static_image_mode=False,
-        max_num_faces=1,
-        refine_landmarks=True,
-        min_detection_confidence=0.5,
-        min_tracking_confidence=0.5
-    )
+if not mustache_images:
+    raise ValueError("No se encontraron imágenes PNG válidas con canal alfa en C:/Temp.")
 
-    # Selecciona la cámara (0 por defecto)
-    cap = cv2.VideoCapture(1)
-    if not cap.isOpened():
-        print("No se pudo abrir la cámara.")
-        return
+# Inicializar clases
+cam = CameraManager(camera_index=1)
+face_detector = FaceDetector(static_image_mode, max_num_faces, refine_landmarks, min_detection_confidence, min_tracking_confidence)
+mustache_filter = MustacheFilter(mustache_images, target_width_px=120, y_offset_px=30)
 
-    # Crear el filtro MustacheFilter con la lista de PNGs
-    from filters.MustacheFilter import MustacheFilter
-    # Ajustes para los bigotes
-    mostacho_configs = []
-    for i, path in enumerate(mostacho_pngs):
-        if i == len(mostacho_pngs) - 1:
-            # Último bigote: igual que antes, pero más arriba
-            mostacho_configs.append({'path': path, 'width': 400, 'y_offset': -10})  # subido más
-        else:
-            # Primeros 3 bigotes: tamaño y posición actual
-            mostacho_configs.append({'path': path, 'width': 250, 'y_offset': 30})
-    # Crear filtro con los bigotes
-    mustache_filter = MustacheFilter(
-        [cfg['path'] for cfg in mostacho_configs],
-        target_width_px=mostacho_configs[0]['width'],
-        y_offset_px=mostacho_configs[0]['y_offset']
-    )
-    current_index = 0
+while True:
+    frame = cam.get_frame()
+    if frame is None:
+        continue
 
-    # En el bucle principal, cambiar el asset y sus parámetros
-    while True:
-        ret, frame = cap.read()
-        if not ret:
-            break
+    # Procesar frame con MediaPipe
+    rgb_frame = cv.cvtColor(frame, cv.COLOR_BGR2RGB)
+    results = face_detector.face_mesh.process(rgb_frame)
+    landmarks = results.multi_face_landmarks
 
-        # Detectar landmarks
-        landmarks = detector.detect(frame)
+    # Aplicar filtro de bigote
+    frame = mustache_filter.apply(frame, landmarks)
 
-        # Aplicar el filtro seleccionado
-        if opcion == "1":
-            filtro = FiltroNariz(frame, landmarks)
-            frame = filtro.apply(frame, landmarks)
-        elif opcion == "2":
-            mustache_filter.current_index = current_index
-            mustache_filter.target_width_px = mostacho_configs[current_index]['width']
-            mustache_filter.y_offset_px = mostacho_configs[current_index]['y_offset']
-            frame = mustache_filter.apply(frame, landmarks)
-        elif opcion == "3":
-            frame = glass_filter.apply(frame, landmarks)
-        else:
-            cv2.putText(frame, "Opción inválida", (30, 30),
-                        cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
+    # Mostrar resultado
+    cv.imshow("Filtro Bigote", frame)
 
-        cv2.imshow('Filtro Facial', frame)
-        key = cv2.waitKey(1) & 0xFF
-        if key == ord('q'):
-            break
-        elif key == ord('t') and opcion == "2":
-            current_index = (current_index + 1) % len(mostacho_configs)
-            mustache_filter.next_asset()
-        elif key == ord('a') and opcion == "2":
-            mustache_filter.add_offset_x(-10)
-        elif key == ord('d') and opcion == "2":
-            mustache_filter.add_offset_x(10)
-        elif key == ord(' '):
-            if opcion == "2":
-                mustache_filter.target_width_px += 20  # Zoom in
-        elif key == ord('z'):
-            if opcion == "2":
-                mustache_filter.target_width_px = max(20, mustache_filter.target_width_px - 20)  # Zoom out
+    key = cv.waitKey(1) & 0xFF
+    if key == 27:  # ESC para salir
+        break
+    elif key == ord('t'):  # Cambiar bigote con 't'
+        mustache_filter.next_asset()
 
-    cap.release()
-    cv2.destroyAllWindows()
+cam.release()
+cv.destroyAllWindows()
+import os
 
-if __name__ == "__main__":
-    main()
+from camera_manager import CameraManager
+from face_detector import FaceDetector
+from filters.MustacheFilter import MustacheFilter
+
+# Configuración de parámetros
+static_image_mode = False
+max_num_faces = 1
+refine_landmarks = True
+min_detection_confidence = 0.5
+min_tracking_confidence = 0.5
+
+# Rutas de los bigotes
+mustache_images = [os.path.join("C:/Temp", f) for f in os.listdir("C:/Temp") if f.endswith(".png")]
+
+# Inicializar clases
+cam = CameraManager()
+face_detector = FaceDetector(static_image_mode, max_num_faces, refine_landmarks, min_detection_confidence, min_tracking_confidence)
+mustache_filter = MustacheFilter(mustache_images, target_width_px=120, y_offset_px=30)
+
+while True:
+    frame = cam.get_frame()
+    if frame is None:
+        continue
+
+    # Procesar frame con MediaPipe
+    rgb_frame = cv.cvtColor(frame, cv.COLOR_BGR2RGB)
+    results = face_detector.face_mesh.process(rgb_frame)
+    landmarks = results.multi_face_landmarks
+
+    # Aplicar filtro de bigote
+    frame = mustache_filter.apply(frame, landmarks)
+
+    # Mostrar resultado
+    cv.imshow("Filtro Bigote", frame)
+    key = cv.waitKey(1)
+    if key == 27:  # ESC para salir
+        break
+    elif key == ord('n'):  # Cambiar bigote con 'n'
+        mustache_filter.next_asset()
+
+cam.release()
+cv.destroyAllWindows()
+
+
+
+
+
+
